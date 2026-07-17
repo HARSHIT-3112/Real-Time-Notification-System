@@ -1,0 +1,32 @@
+# Python dependencies. Install with:  pip install -r requirements.txt
+
+# Web framework + ASGI server
+fastapi>=0.110
+uvicorn[standard]>=0.29
+
+# Database + ORM + driver
+sqlalchemy>=2.0
+psycopg2-binary>=2.9
+alembic>=1.13
+
+# Authentication
+bcrypt>=4.1
+email-validator>=2.1
+pyjwt>=2.8
+pydantic-settings>=2.2
+
+# Real-time fan-out / caching / task broker
+redis>=5.0
+
+# Event backbone
+confluent-kafka>=2.3
+
+# Background task queue
+celery>=5.3
+
+# Observability
+prometheus-client>=0.20
+
+# Testing
+httpx>=0.27
+websockets>=12

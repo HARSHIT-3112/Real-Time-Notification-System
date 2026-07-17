@@ -1,0 +1,9 @@
+# Grafana datasource provisioning — auto-connects Grafana to Prometheus on boot,
+# so you don't have to add it by hand in the UI.
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://host.docker.internal:9090
+    isDefault: true

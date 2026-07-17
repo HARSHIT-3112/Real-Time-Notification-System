@@ -1,0 +1,9 @@
+# Prometheus config used INSIDE the docker-compose stack.
+# Here the app is reachable by its service name at app:8000 (not the host).
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: notification-service
+    static_configs:
+      - targets: ["app:8000"]

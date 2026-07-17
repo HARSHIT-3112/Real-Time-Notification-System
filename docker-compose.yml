@@ -1,0 +1,157 @@
+# docker-compose.yml — declares our whole system (app + database) as services.
+# Bring it all up with:  docker compose up
+#
+# Compose automatically creates a private network for these services and gives
+# each one a DNS name equal to its service name ("db", "app"). That's how the
+# app reaches Postgres at the hostname "db".
+
+services:
+  # ----- The database service -----
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: notif_user
+      POSTGRES_PASSWORD: notif_pass
+      POSTGRES_DB: notifications
+    volumes:
+      # Named volume so the data survives `docker compose down` + restarts.
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Compose keeps running this until it succeeds, marking the service
+      # "healthy". The app waits for that (see depends_on below), so it never
+      # tries to connect before Postgres is actually ready to accept queries.
+      test: ["CMD-SHELL", "pg_isready -U notif_user -d notifications"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    # NOTE: no "ports:" here. The app reaches the DB over the internal network at
+    # db:5432 — the database does NOT need to be exposed to the host at all.
+    # (More secure: nothing outside Docker can touch the DB directly.)
+
+  # ----- Redis (Pub/Sub for real-time fan-out across app instances) -----
+  redis:
+    image: redis:7
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ----- Kafka (durable event backbone, single-node KRaft) -----
+  kafka:
+    image: apache/kafka:3.8.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      # Advertise the service name so other containers reach it at kafka:9092.
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # ----- The application service -----
+  app:
+    build: .                      # build the image from our Dockerfile (this dir)
+    depends_on:
+      db:
+        condition: service_healthy  # wait until the db healthcheck passes
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    env_file:
+      - .env                      # inject SECRET_KEY (and others) at RUNTIME
+    environment:
+      # OVERRIDE the DATABASE_URL for inside-the-network use: hostname "db",
+      # internal port 5432 — NOT localhost:5433. This value takes precedence
+      # over whatever DATABASE_URL is in .env.
+      DATABASE_URL: postgresql+psycopg2://notif_user:notif_pass@db:5432/notifications
+      # Reach Redis by its service name on the internal network.
+      REDIS_URL: redis://redis:6379/0
+      # Reach Kafka by its service name (internal port 9092).
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    ports:
+      - "8000:8000"               # publish the app to the host (host:container)
+    # Run migrations first, THEN start the server. `&&` ensures uvicorn only
+    # starts if the migration succeeds. (This overrides the Dockerfile's CMD.)
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+
+  # ----- Kafka consumer (events -> DB + Redis live + Celery tasks) -----
+  consumer:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg2://notif_user:notif_pass@db:5432/notifications
+      REDIS_URL: redis://redis:6379/0
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    command: python -m app.consumer
+
+  # ----- Celery worker (email / SMS / push delivery, with retries) -----
+  worker:
+    build: .
+    depends_on:
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg2://notif_user:notif_pass@db:5432/notifications
+      REDIS_URL: redis://redis:6379/0
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    command: celery -A app.celery_app worker --loglevel=info --pool=solo
+
+  # ----- Nginx (reverse proxy / load balancer / edge) -----
+  nginx:
+    image: nginx
+    volumes:
+      - ./nginx/nginx-compose.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "8080:80"      # the ONLY public entry point in front of the app
+    depends_on:
+      - app
+
+  # ----- Prometheus (scrapes the app's /metrics) -----
+  prometheus:
+    image: prom/prometheus
+    volumes:
+      - ./monitoring/prometheus-compose.yml:/etc/prometheus/prometheus.yml
+    ports:
+      - "9090:9090"
+    depends_on:
+      - app
+
+  # ----- Grafana (dashboards over Prometheus) -----
+  grafana:
+    image: grafana/grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - ./monitoring/grafana-datasource-compose.yml:/etc/grafana/provisioning/datasources/datasource.yml
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+
+
+# Declares the named volume used above.
+volumes:
+  pgdata:

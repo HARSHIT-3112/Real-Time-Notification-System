@@ -1,0 +1,13 @@
+# monitoring/prometheus.yml
+# Prometheus's configuration: WHAT to scrape, and HOW OFTEN.
+
+global:
+  scrape_interval: 5s      # pull /metrics from every target every 5 seconds
+
+scrape_configs:
+  - job_name: notification-service
+    static_configs:
+      # For the local demo, our app runs on the HOST at :8001. From inside the
+      # Prometheus container, the host is reachable at host.docker.internal.
+      # (In the compose stack we'd target the app service directly: app:8000.)
+      - targets: ["host.docker.internal:8001"]

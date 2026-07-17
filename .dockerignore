@@ -1,0 +1,14 @@
+# Files NOT to copy into the Docker image (like .gitignore, but for builds).
+# Keeping these out makes the image smaller, faster to build, and SAFE.
+
+venv/            # host virtualenv: huge, wrong-platform, must never go in the image
+.venv/
+__pycache__/     # compiled bytecode
+*.pyc
+.git/            # version history — irrelevant inside the image
+.dockerignore
+Dockerfile
+
+# CRITICAL: never bake secrets into the image. The .env is injected at RUN time
+# by docker-compose, not copied into the image (images can be shared/pushed).
+.env
